@@ -116,6 +116,46 @@ interface compute {
     count-int64: func(values: list<option<s64>>) -> u64;
     count-float64: func(values: list<option<f64>>) -> u64;
 
+    /// Boolean Kleene logic — three-valued (true/false/null). Matches
+    /// pyarrow's pc.and_kleene / pc.or_kleene semantics:
+    ///   true  AND null  = null
+    ///   false AND null  = false
+    ///   null  AND null  = null
+    /// xor follows the same null-propagation as and/or.
+    enum bool-op {
+        and-kleene,
+        or-kleene,
+        xor,
+    }
+
+    binary-bool: func(
+        op: bool-op,
+        lhs: list<option<bool>>,
+        rhs: list<option<bool>>,
+    ) -> result<list<option<bool>>, compute-error>;
+
+    /// Element-wise boolean NOT. Nulls propagate.
+    invert-bool: func(
+        values: list<option<bool>>,
+    ) -> result<list<option<bool>>, compute-error>;
+
+    /// Element-wise bitwise int64 ops. Nulls propagate.
+    enum bitwise-op {
+        and,
+        or,
+        xor,
+    }
+
+    bitwise-int64: func(
+        op: bitwise-op,
+        lhs: list<option<s64>>,
+        rhs: list<option<s64>>,
+    ) -> result<list<option<s64>>, compute-error>;
+
+    bitwise-not-int64: func(
+        values: list<option<s64>>,
+    ) -> result<list<option<s64>>, compute-error>;
+
     /// Selection: keep cells where the mask is Some(true). A null
     /// mask cell drops the row (matches arrow-rs's filter kernel).
     filter-int64: func(

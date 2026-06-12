@@ -7,9 +7,13 @@
 
 use std::sync::Arc;
 
-use arrow_arith::numeric::{add, sub, mul, div};
 use arrow_arith::aggregate::{sum, min, max};
-use arrow_array::{Array, ArrayRef, BooleanArray, Float64Array, Int64Array, StringArray, UInt64Array};
+use arrow_arith::bitwise::{bitwise_and, bitwise_not, bitwise_or, bitwise_xor};
+use arrow_arith::boolean::{and_kleene, not as bool_not, or_kleene};
+use arrow_arith::numeric::{add, sub, mul, div};
+use arrow_array::{
+    Array, ArrayRef, BooleanArray, Float64Array, Int64Array, StringArray, UInt64Array,
+};
 use arrow_cast::cast;
 use arrow_ord::cmp::{eq, gt, gt_eq, lt, lt_eq, neq};
 use arrow_schema::DataType;
@@ -380,5 +384,66 @@ impl wit::Guest for ArrowComputeTyped {
         let arr = to_float64_array(values);
         let out = cast(&arr, &DataType::Utf8).expect("float64 -> utf8 cast cannot fail");
         from_string_array(out.as_ref())
+    }
+
+    fn binary_bool(
+        op: wit::BoolOp,
+        lhs: Vec<Option<bool>>,
+        rhs: Vec<Option<bool>>,
+    ) -> Result<Vec<Option<bool>>, wit::ComputeError> {
+        if lhs.len() != rhs.len() {
+            return Err(wit::ComputeError::InvalidArgument(format!(
+                "length mismatch: {} vs {}", lhs.len(), rhs.len()
+            )));
+        }
+        let l = to_bool_array(lhs);
+        let r = to_bool_array(rhs);
+        let out = match op {
+            wit::BoolOp::AndKleene => and_kleene(&l, &r).map_err(err_other)?,
+            wit::BoolOp::OrKleene => or_kleene(&l, &r).map_err(err_other)?,
+            wit::BoolOp::Xor => {
+                // arrow-arith doesn't ship a Kleene xor; compute via
+                // and/or composition. xor(a,b) = (a OR b) AND NOT (a AND b).
+                let or_v = or_kleene(&l, &r).map_err(err_other)?;
+                let and_v = and_kleene(&l, &r).map_err(err_other)?;
+                let not_and = bool_not(&and_v).map_err(err_other)?;
+                and_kleene(&or_v, &not_and).map_err(err_other)?
+            }
+        };
+        Ok(from_bool_array(&out))
+    }
+
+    fn invert_bool(values: Vec<Option<bool>>) -> Result<Vec<Option<bool>>, wit::ComputeError> {
+        let arr = to_bool_array(values);
+        let out = bool_not(&arr).map_err(err_other)?;
+        Ok(from_bool_array(&out))
+    }
+
+    fn bitwise_int64(
+        op: wit::BitwiseOp,
+        lhs: Vec<Option<i64>>,
+        rhs: Vec<Option<i64>>,
+    ) -> Result<Vec<Option<i64>>, wit::ComputeError> {
+        if lhs.len() != rhs.len() {
+            return Err(wit::ComputeError::InvalidArgument(format!(
+                "length mismatch: {} vs {}", lhs.len(), rhs.len()
+            )));
+        }
+        let l = to_int64_array(lhs);
+        let r = to_int64_array(rhs);
+        let out = match op {
+            wit::BitwiseOp::And => bitwise_and(&l, &r).map_err(err_other)?,
+            wit::BitwiseOp::Or => bitwise_or(&l, &r).map_err(err_other)?,
+            wit::BitwiseOp::Xor => bitwise_xor(&l, &r).map_err(err_other)?,
+        };
+        Ok(from_int64_array(&out))
+    }
+
+    fn bitwise_not_int64(
+        values: Vec<Option<i64>>,
+    ) -> Result<Vec<Option<i64>>, wit::ComputeError> {
+        let arr = to_int64_array(values);
+        let out = bitwise_not(&arr).map_err(err_other)?;
+        Ok(from_int64_array(&out))
     }
 }
