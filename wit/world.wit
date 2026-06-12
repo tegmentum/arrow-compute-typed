@@ -115,6 +115,57 @@ interface compute {
     /// Number of non-null cells.
     count-int64: func(values: list<option<s64>>) -> u64;
     count-float64: func(values: list<option<f64>>) -> u64;
+
+    /// Selection: keep cells where the mask is Some(true). A null
+    /// mask cell drops the row (matches arrow-rs's filter kernel).
+    filter-int64: func(
+        values: list<option<s64>>,
+        mask: list<option<bool>>,
+    ) -> result<list<option<s64>>, compute-error>;
+
+    filter-float64: func(
+        values: list<option<f64>>,
+        mask: list<option<bool>>,
+    ) -> result<list<option<f64>>, compute-error>;
+
+    filter-bool: func(
+        values: list<option<bool>>,
+        mask: list<option<bool>>,
+    ) -> result<list<option<bool>>, compute-error>;
+
+    filter-string: func(
+        values: list<option<string>>,
+        mask: list<option<bool>>,
+    ) -> result<list<option<string>>, compute-error>;
+
+    /// Gather: take cells at the given positions. None indices and
+    /// out-of-range indices produce None cells in the output.
+    take-int64: func(
+        values: list<option<s64>>,
+        indices: list<option<s64>>,
+    ) -> result<list<option<s64>>, compute-error>;
+
+    take-float64: func(
+        values: list<option<f64>>,
+        indices: list<option<s64>>,
+    ) -> result<list<option<f64>>, compute-error>;
+
+    take-bool: func(
+        values: list<option<bool>>,
+        indices: list<option<s64>>,
+    ) -> result<list<option<bool>>, compute-error>;
+
+    take-string: func(
+        values: list<option<string>>,
+        indices: list<option<s64>>,
+    ) -> result<list<option<string>>, compute-error>;
+
+    /// Casts. Numeric ↔ numeric and numeric → string. Reverse
+    /// (string → numeric) is parseable but error-prone; defer.
+    cast-int64-to-float64: func(values: list<option<s64>>) -> list<option<f64>>;
+    cast-float64-to-int64: func(values: list<option<f64>>) -> result<list<option<s64>>, compute-error>;
+    cast-int64-to-string: func(values: list<option<s64>>) -> list<option<string>>;
+    cast-float64-to-string: func(values: list<option<f64>>) -> list<option<string>>;
 }
 
 world arrow-compute-typed-component {

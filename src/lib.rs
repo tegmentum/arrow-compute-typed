@@ -9,9 +9,11 @@ use std::sync::Arc;
 
 use arrow_arith::numeric::{add, sub, mul, div};
 use arrow_arith::aggregate::{sum, min, max};
-use arrow_array::{Array, ArrayRef, BooleanArray, Float64Array, Int64Array};
+use arrow_array::{Array, ArrayRef, BooleanArray, Float64Array, Int64Array, StringArray, UInt64Array};
+use arrow_cast::cast;
 use arrow_ord::cmp::{eq, gt, gt_eq, lt, lt_eq, neq};
 use arrow_schema::DataType;
+use arrow_select::{filter::filter, take::take};
 
 wit_bindgen::generate!({
     world: "arrow-compute-typed-component",
@@ -51,6 +53,39 @@ fn from_bool_array(arr: &BooleanArray) -> Vec<Option<bool>> {
     (0..arr.len())
         .map(|i| if arr.is_null(i) { None } else { Some(arr.value(i)) })
         .collect()
+}
+
+fn from_string_array(arr: &dyn Array) -> Vec<Option<String>> {
+    let a = arr.as_any().downcast_ref::<StringArray>().expect("utf8");
+    (0..a.len())
+        .map(|i| if a.is_null(i) { None } else { Some(a.value(i).to_string()) })
+        .collect()
+}
+
+fn to_bool_array(values: Vec<Option<bool>>) -> BooleanArray {
+    BooleanArray::from(values)
+}
+
+fn to_string_array(values: Vec<Option<String>>) -> StringArray {
+    StringArray::from(values)
+}
+
+fn boolean_from(values: Vec<Option<bool>>) -> BooleanArray {
+    to_bool_array(values)
+}
+
+fn vec_to_int64_indices(values: Vec<Option<i64>>) -> UInt64Array {
+    // arrow-select take takes any integer array; UInt64 fits all
+    // non-negative i64 indices. Negative → treated as out-of-range
+    // via the validity mask (use None for negatives).
+    let v: Vec<Option<u64>> = values
+        .into_iter()
+        .map(|x| match x {
+            Some(i) if i >= 0 => Some(i as u64),
+            _ => None,
+        })
+        .collect();
+    UInt64Array::from(v)
 }
 
 fn err_other(e: impl std::fmt::Display) -> wit::ComputeError {
@@ -239,5 +274,111 @@ impl wit::Guest for ArrowComputeTyped {
 
     fn count_float64(values: Vec<Option<f64>>) -> u64 {
         values.iter().filter(|v| v.is_some()).count() as u64
+    }
+
+    fn filter_int64(
+        values: Vec<Option<i64>>,
+        mask: Vec<Option<bool>>,
+    ) -> Result<Vec<Option<i64>>, wit::ComputeError> {
+        let arr = to_int64_array(values);
+        let m = boolean_from(mask);
+        let out = filter(&arr, &m).map_err(err_other)?;
+        Ok(from_int64_array(out.as_ref()))
+    }
+
+    fn filter_float64(
+        values: Vec<Option<f64>>,
+        mask: Vec<Option<bool>>,
+    ) -> Result<Vec<Option<f64>>, wit::ComputeError> {
+        let arr = to_float64_array(values);
+        let m = boolean_from(mask);
+        let out = filter(&arr, &m).map_err(err_other)?;
+        Ok(from_float64_array(out.as_ref()))
+    }
+
+    fn filter_bool(
+        values: Vec<Option<bool>>,
+        mask: Vec<Option<bool>>,
+    ) -> Result<Vec<Option<bool>>, wit::ComputeError> {
+        let arr = to_bool_array(values);
+        let m = boolean_from(mask);
+        let out = filter(&arr, &m).map_err(err_other)?;
+        Ok(from_bool_array(out.as_any().downcast_ref::<BooleanArray>().expect("bool")))
+    }
+
+    fn filter_string(
+        values: Vec<Option<String>>,
+        mask: Vec<Option<bool>>,
+    ) -> Result<Vec<Option<String>>, wit::ComputeError> {
+        let arr = to_string_array(values);
+        let m = boolean_from(mask);
+        let out = filter(&arr, &m).map_err(err_other)?;
+        Ok(from_string_array(out.as_ref()))
+    }
+
+    fn take_int64(
+        values: Vec<Option<i64>>,
+        indices: Vec<Option<i64>>,
+    ) -> Result<Vec<Option<i64>>, wit::ComputeError> {
+        let arr = to_int64_array(values);
+        let idx = vec_to_int64_indices(indices);
+        let out = take(&arr, &idx, None).map_err(err_other)?;
+        Ok(from_int64_array(out.as_ref()))
+    }
+
+    fn take_float64(
+        values: Vec<Option<f64>>,
+        indices: Vec<Option<i64>>,
+    ) -> Result<Vec<Option<f64>>, wit::ComputeError> {
+        let arr = to_float64_array(values);
+        let idx = vec_to_int64_indices(indices);
+        let out = take(&arr, &idx, None).map_err(err_other)?;
+        Ok(from_float64_array(out.as_ref()))
+    }
+
+    fn take_bool(
+        values: Vec<Option<bool>>,
+        indices: Vec<Option<i64>>,
+    ) -> Result<Vec<Option<bool>>, wit::ComputeError> {
+        let arr = to_bool_array(values);
+        let idx = vec_to_int64_indices(indices);
+        let out = take(&arr, &idx, None).map_err(err_other)?;
+        Ok(from_bool_array(out.as_any().downcast_ref::<BooleanArray>().expect("bool")))
+    }
+
+    fn take_string(
+        values: Vec<Option<String>>,
+        indices: Vec<Option<i64>>,
+    ) -> Result<Vec<Option<String>>, wit::ComputeError> {
+        let arr = to_string_array(values);
+        let idx = vec_to_int64_indices(indices);
+        let out = take(&arr, &idx, None).map_err(err_other)?;
+        Ok(from_string_array(out.as_ref()))
+    }
+
+    fn cast_int64_to_float64(values: Vec<Option<i64>>) -> Vec<Option<f64>> {
+        let arr = to_int64_array(values);
+        let out = cast(&arr, &DataType::Float64).expect("int64 -> float64 cast cannot fail");
+        from_float64_array(out.as_ref())
+    }
+
+    fn cast_float64_to_int64(
+        values: Vec<Option<f64>>,
+    ) -> Result<Vec<Option<i64>>, wit::ComputeError> {
+        let arr = to_float64_array(values);
+        let out = cast(&arr, &DataType::Int64).map_err(err_other)?;
+        Ok(from_int64_array(out.as_ref()))
+    }
+
+    fn cast_int64_to_string(values: Vec<Option<i64>>) -> Vec<Option<String>> {
+        let arr = to_int64_array(values);
+        let out = cast(&arr, &DataType::Utf8).expect("int64 -> utf8 cast cannot fail");
+        from_string_array(out.as_ref())
+    }
+
+    fn cast_float64_to_string(values: Vec<Option<f64>>) -> Vec<Option<String>> {
+        let arr = to_float64_array(values);
+        let out = cast(&arr, &DataType::Utf8).expect("float64 -> utf8 cast cannot fail");
+        from_string_array(out.as_ref())
     }
 }
