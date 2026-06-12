@@ -1,0 +1,28 @@
+[package]
+name = "arrow-compute-typed-component"
+version = "0.1.0"
+edition = "2021"
+description = "Standalone Arrow compute kernels (workaround-D shape: bytes/values in, bytes/values out, no arrow:core resource sharing)."
+license = "Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+arrow-array  = { version = "57.2", default-features = false }
+arrow-arith  = { version = "57.2", default-features = false }
+arrow-buffer = { version = "57.2", default-features = false }
+arrow-cast   = { version = "57.2", default-features = false }
+arrow-data   = { version = "57.2", default-features = false }
+arrow-ord    = { version = "57.2", default-features = false }
+arrow-schema = { version = "57.2", default-features = false }
+arrow-select = { version = "57.2", default-features = false }
+
+wit-bindgen = { version = "0.51", features = ["macros"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1

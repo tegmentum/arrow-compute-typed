@@ -1,0 +1,243 @@
+//! arrow-compute-typed — workaround-D shape compute kernels.
+//!
+//! The Rust side wraps Python-side values into arrow-rs arrays, hands
+//! them to the canonical kernels, and serializes results back across
+//! the WIT boundary. Same trade-off as arrow-ipc-typed: lose
+//! zero-copy, gain compose-anywhere.
+
+use std::sync::Arc;
+
+use arrow_arith::numeric::{add, sub, mul, div};
+use arrow_arith::aggregate::{sum, min, max};
+use arrow_array::{Array, ArrayRef, BooleanArray, Float64Array, Int64Array};
+use arrow_ord::cmp::{eq, gt, gt_eq, lt, lt_eq, neq};
+use arrow_schema::DataType;
+
+wit_bindgen::generate!({
+    world: "arrow-compute-typed-component",
+    path: "wit",
+});
+
+use crate::exports::arrow::compute_typed::compute as wit;
+
+struct ArrowComputeTyped;
+export!(ArrowComputeTyped);
+
+// ── Conversions: WIT list<option<T>> ↔ arrow-rs typed arrays ───────
+
+fn to_int64_array(values: Vec<Option<i64>>) -> Int64Array {
+    Int64Array::from(values)
+}
+
+fn to_float64_array(values: Vec<Option<f64>>) -> Float64Array {
+    Float64Array::from(values)
+}
+
+fn from_int64_array(arr: &dyn Array) -> Vec<Option<i64>> {
+    let a = arr.as_any().downcast_ref::<Int64Array>().expect("int64");
+    (0..a.len())
+        .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
+        .collect()
+}
+
+fn from_float64_array(arr: &dyn Array) -> Vec<Option<f64>> {
+    let a = arr.as_any().downcast_ref::<Float64Array>().expect("float64");
+    (0..a.len())
+        .map(|i| if a.is_null(i) { None } else { Some(a.value(i)) })
+        .collect()
+}
+
+fn from_bool_array(arr: &BooleanArray) -> Vec<Option<bool>> {
+    (0..arr.len())
+        .map(|i| if arr.is_null(i) { None } else { Some(arr.value(i)) })
+        .collect()
+}
+
+fn err_other(e: impl std::fmt::Display) -> wit::ComputeError {
+    wit::ComputeError::Other(e.to_string())
+}
+
+// ── Binary arithmetic dispatch ─────────────────────────────────────
+
+fn dispatch_arith(op: wit::BinaryOp, lhs: ArrayRef, rhs: ArrayRef) -> Result<ArrayRef, wit::ComputeError> {
+    let out = match op {
+        wit::BinaryOp::Add => add(&lhs, &rhs),
+        wit::BinaryOp::Sub => sub(&lhs, &rhs),
+        wit::BinaryOp::Mul => mul(&lhs, &rhs),
+        wit::BinaryOp::Div => div(&lhs, &rhs),
+    };
+    out.map_err(err_other)
+}
+
+fn dispatch_compare(op: wit::CompareOp, lhs: ArrayRef, rhs: ArrayRef) -> Result<BooleanArray, wit::ComputeError> {
+    let out = match op {
+        wit::CompareOp::Eq => eq(&lhs, &rhs),
+        wit::CompareOp::Ne => neq(&lhs, &rhs),
+        wit::CompareOp::Lt => lt(&lhs, &rhs),
+        wit::CompareOp::Le => lt_eq(&lhs, &rhs),
+        wit::CompareOp::Gt => gt(&lhs, &rhs),
+        wit::CompareOp::Ge => gt_eq(&lhs, &rhs),
+    };
+    out.map_err(err_other)
+}
+
+// arrow-arith's div coerces inputs to float64 when dividing integers;
+// pyarrow_lite's pure-Python path does the same (returns float), so
+// detecting and re-narrowing for int / int -> int is not necessary
+// here. The caller can cast if it wants int division.
+
+impl wit::Guest for ArrowComputeTyped {
+    fn binary_int64(
+        op: wit::BinaryOp,
+        lhs: Vec<Option<i64>>,
+        rhs: Vec<Option<i64>>,
+    ) -> Result<Vec<Option<i64>>, wit::ComputeError> {
+        if lhs.len() != rhs.len() {
+            return Err(wit::ComputeError::InvalidArgument(format!(
+                "length mismatch: {} vs {}", lhs.len(), rhs.len()
+            )));
+        }
+        let lhs_arr: ArrayRef = Arc::new(to_int64_array(lhs));
+        let rhs_arr: ArrayRef = Arc::new(to_int64_array(rhs));
+        let result = dispatch_arith(op, lhs_arr, rhs_arr)?;
+        // arrow-arith's div on Int64Array returns Int64; add/sub/mul too.
+        // Float promotion only happens if one input is float — not our case.
+        if result.data_type() != &DataType::Int64 {
+            return Err(wit::ComputeError::TypeMismatch(format!(
+                "expected int64 result, got {:?}", result.data_type()
+            )));
+        }
+        Ok(from_int64_array(result.as_ref()))
+    }
+
+    fn binary_float64(
+        op: wit::BinaryOp,
+        lhs: Vec<Option<f64>>,
+        rhs: Vec<Option<f64>>,
+    ) -> Result<Vec<Option<f64>>, wit::ComputeError> {
+        if lhs.len() != rhs.len() {
+            return Err(wit::ComputeError::InvalidArgument(format!(
+                "length mismatch: {} vs {}", lhs.len(), rhs.len()
+            )));
+        }
+        let lhs_arr: ArrayRef = Arc::new(to_float64_array(lhs));
+        let rhs_arr: ArrayRef = Arc::new(to_float64_array(rhs));
+        let result = dispatch_arith(op, lhs_arr, rhs_arr)?;
+        Ok(from_float64_array(result.as_ref()))
+    }
+
+    fn scalar_int64(
+        op: wit::BinaryOp,
+        lhs: Vec<Option<i64>>,
+        rhs: i64,
+    ) -> Result<Vec<Option<i64>>, wit::ComputeError> {
+        let n = lhs.len();
+        let rhs_vec = vec![Some(rhs); n];
+        Self::binary_int64(op, lhs, rhs_vec)
+    }
+
+    fn scalar_float64(
+        op: wit::BinaryOp,
+        lhs: Vec<Option<f64>>,
+        rhs: f64,
+    ) -> Result<Vec<Option<f64>>, wit::ComputeError> {
+        let n = lhs.len();
+        let rhs_vec = vec![Some(rhs); n];
+        Self::binary_float64(op, lhs, rhs_vec)
+    }
+
+    fn compare_int64(
+        op: wit::CompareOp,
+        lhs: Vec<Option<i64>>,
+        rhs: Vec<Option<i64>>,
+    ) -> Result<Vec<Option<bool>>, wit::ComputeError> {
+        if lhs.len() != rhs.len() {
+            return Err(wit::ComputeError::InvalidArgument(format!(
+                "length mismatch: {} vs {}", lhs.len(), rhs.len()
+            )));
+        }
+        let lhs_arr: ArrayRef = Arc::new(to_int64_array(lhs));
+        let rhs_arr: ArrayRef = Arc::new(to_int64_array(rhs));
+        let out = dispatch_compare(op, lhs_arr, rhs_arr)?;
+        Ok(from_bool_array(&out))
+    }
+
+    fn compare_int64_scalar(
+        op: wit::CompareOp,
+        lhs: Vec<Option<i64>>,
+        rhs: i64,
+    ) -> Result<Vec<Option<bool>>, wit::ComputeError> {
+        let n = lhs.len();
+        let rhs_vec = vec![Some(rhs); n];
+        Self::compare_int64(op, lhs, rhs_vec)
+    }
+
+    fn compare_float64(
+        op: wit::CompareOp,
+        lhs: Vec<Option<f64>>,
+        rhs: Vec<Option<f64>>,
+    ) -> Result<Vec<Option<bool>>, wit::ComputeError> {
+        if lhs.len() != rhs.len() {
+            return Err(wit::ComputeError::InvalidArgument(format!(
+                "length mismatch: {} vs {}", lhs.len(), rhs.len()
+            )));
+        }
+        let lhs_arr: ArrayRef = Arc::new(to_float64_array(lhs));
+        let rhs_arr: ArrayRef = Arc::new(to_float64_array(rhs));
+        let out = dispatch_compare(op, lhs_arr, rhs_arr)?;
+        Ok(from_bool_array(&out))
+    }
+
+    fn compare_float64_scalar(
+        op: wit::CompareOp,
+        lhs: Vec<Option<f64>>,
+        rhs: f64,
+    ) -> Result<Vec<Option<bool>>, wit::ComputeError> {
+        let n = lhs.len();
+        let rhs_vec = vec![Some(rhs); n];
+        Self::compare_float64(op, lhs, rhs_vec)
+    }
+
+    fn agg_int64(
+        op: wit::AggOp,
+        values: Vec<Option<i64>>,
+    ) -> Result<Option<i64>, wit::ComputeError> {
+        let arr = to_int64_array(values);
+        Ok(match op {
+            wit::AggOp::Sum  => sum(&arr),
+            wit::AggOp::Min  => min(&arr),
+            wit::AggOp::Max  => max(&arr),
+            wit::AggOp::Mean => {
+                // arrow-arith doesn't expose mean directly for int; compute it.
+                let s = sum(&arr);
+                let n = (0..arr.len()).filter(|i| !arr.is_null(*i)).count() as i64;
+                if n == 0 { None } else { s.map(|v| v / n) }
+            }
+        })
+    }
+
+    fn agg_float64(
+        op: wit::AggOp,
+        values: Vec<Option<f64>>,
+    ) -> Result<Option<f64>, wit::ComputeError> {
+        let arr = to_float64_array(values);
+        Ok(match op {
+            wit::AggOp::Sum  => sum(&arr),
+            wit::AggOp::Min  => min(&arr),
+            wit::AggOp::Max  => max(&arr),
+            wit::AggOp::Mean => {
+                let s = sum(&arr);
+                let n = (0..arr.len()).filter(|i| !arr.is_null(*i)).count() as f64;
+                if n == 0.0 { None } else { s.map(|v| v / n) }
+            }
+        })
+    }
+
+    fn count_int64(values: Vec<Option<i64>>) -> u64 {
+        values.iter().filter(|v| v.is_some()).count() as u64
+    }
+
+    fn count_float64(values: Vec<Option<f64>>) -> u64 {
+        values.iter().filter(|v| v.is_some()).count() as u64
+    }
+}

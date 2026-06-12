@@ -1,0 +1,126 @@
+/// arrow-compute-typed — native compute kernels exposed as a
+/// standalone component, no arrow:core dependency.
+///
+/// Same workaround-D pattern as arrow-ipc-typed: typed values cross
+/// the WIT boundary, the Rust side wraps them in arrow-rs arrays,
+/// dispatches to the canonical arrow-rs kernel, and serializes the
+/// result back out. Loses zero-copy but unblocks native-speed
+/// arithmetic / comparison / aggregation / select kernels without
+/// waiting on cross-component resource sharing.
+///
+/// MVP scope: int64 + float64 arithmetic / scalar arith / compare /
+/// aggregation. Filter + take + cast follow once the pipeline proves
+/// out.
+package arrow:compute-typed@0.1.0;
+
+interface compute {
+    variant compute-error {
+        invalid-argument(string),
+        type-mismatch(string),
+        overflow(string),
+        other(string),
+    }
+
+    /// Element-wise binary arithmetic operators.
+    enum binary-op {
+        add,
+        sub,
+        mul,
+        div,
+    }
+
+    /// Element-wise comparison operators. Each returns a bool column.
+    enum compare-op {
+        eq,
+        ne,
+        lt,
+        le,
+        gt,
+        ge,
+    }
+
+    /// Reductions over a column. count returns a u64 separately
+    /// because option<u64> would be awkward for "0 valid cells".
+    enum agg-op {
+        sum,
+        min,
+        max,
+        mean,
+    }
+
+    /// Binary arithmetic on two int64 columns. null propagates.
+    binary-int64: func(
+        op: binary-op,
+        lhs: list<option<s64>>,
+        rhs: list<option<s64>>,
+    ) -> result<list<option<s64>>, compute-error>;
+
+    /// Binary arithmetic on two float64 columns.
+    binary-float64: func(
+        op: binary-op,
+        lhs: list<option<f64>>,
+        rhs: list<option<f64>>,
+    ) -> result<list<option<f64>>, compute-error>;
+
+    /// Array OP scalar — broadcast on the right.
+    scalar-int64: func(
+        op: binary-op,
+        lhs: list<option<s64>>,
+        rhs: s64,
+    ) -> result<list<option<s64>>, compute-error>;
+
+    scalar-float64: func(
+        op: binary-op,
+        lhs: list<option<f64>>,
+        rhs: f64,
+    ) -> result<list<option<f64>>, compute-error>;
+
+    /// int64 OP int64 → bool column.
+    compare-int64: func(
+        op: compare-op,
+        lhs: list<option<s64>>,
+        rhs: list<option<s64>>,
+    ) -> result<list<option<bool>>, compute-error>;
+
+    compare-int64-scalar: func(
+        op: compare-op,
+        lhs: list<option<s64>>,
+        rhs: s64,
+    ) -> result<list<option<bool>>, compute-error>;
+
+    compare-float64: func(
+        op: compare-op,
+        lhs: list<option<f64>>,
+        rhs: list<option<f64>>,
+    ) -> result<list<option<bool>>, compute-error>;
+
+    compare-float64-scalar: func(
+        op: compare-op,
+        lhs: list<option<f64>>,
+        rhs: f64,
+    ) -> result<list<option<bool>>, compute-error>;
+
+    /// Aggregation: returns None when the column is empty or all-null.
+    /// sum on an int64 column with any positive value, etc.
+    agg-int64: func(
+        op: agg-op,
+        values: list<option<s64>>,
+    ) -> result<option<s64>, compute-error>;
+
+    agg-float64: func(
+        op: agg-op,
+        values: list<option<f64>>,
+    ) -> result<option<f64>, compute-error>;
+
+    /// Number of non-null cells.
+    count-int64: func(values: list<option<s64>>) -> u64;
+    count-float64: func(values: list<option<f64>>) -> u64;
+}
+
+world arrow-compute-typed-component {
+    export compute;
+}
+
+world arrow-compute-typed-import {
+    import compute;
+}
